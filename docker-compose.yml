@@ -1,0 +1,29 @@
+version: '3.8'
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: minio-athena
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  trino:
+    image: trinodb/trino:latest
+    container_name: trino-athena
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./trino-conf:/etc/trino
+      - ./trino-data:/data
+    depends_on:
+      minio:
+        condition: service_healthy

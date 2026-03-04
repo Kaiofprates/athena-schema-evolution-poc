@@ -1,0 +1,17 @@
+# Ignore generated data directory
+data/
+
+# Ignore python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtualenv
+venv/
+env/
+.env
+
+# IDEs
+.idea/
+.vscode/
+*.swp
