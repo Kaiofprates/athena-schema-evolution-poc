@@ -1,47 +1,74 @@
 # Athena/Glue Parquet Schema Evolution Inconsistency POC
 
-This repository contains a Proof of Concept (POC) demonstrating a common data inconsistency issue that occurs in Amazon Athena and AWS Glue when the schema of a Parquet-backed table is changed from `DOUBLE` to `DECIMAL`, and then rolled back.
+Este POC demonstra uma inconsistência comum em Amazon Athena e AWS Glue: quando o schema de uma tabela Parquet é alterado de `DOUBLE` para `DECIMAL`, e depois sofre rollback.
 
-## The Problem
-Parquet files embed their own schema, while the Glue Data Catalog (or Hive Metastore) maintains the table-level schema. When the table schema is altered (e.g., from `DOUBLE` to `DECIMAL(10,2)`), older Parquet files containing `DOUBLE` data become unreadable or return `NULL` values when queried through Athena. If new data is added during the "Broken" phase (as `DECIMAL`), a subsequent rollback of the table schema to `DOUBLE` leaves the new files unreadable.
+## O Problema
 
-## Simulating the Scenario Locally
+Arquivos Parquet embutem seu próprio schema (metadados físicos), enquanto o Glue Data Catalog mantém o schema lógico da tabela. Quando há um mismatch entre o arquivo no S3 e o catálogo, a leitura falha.
 
-This POC uses Docker, MinIO (as an S3 mock), and Trino (the engine behind Athena) to recreate the scenario locally.
+### Cenário de Falha (Simulado)
 
-### Prerequisites
-- Docker and Docker Compose
-- Python 3.10+ (used within a container for data generation)
+```mermaid
+sequenceDiagram
+    participant S3 as MinIO (S3)
+    participant Meta as Hive Metastore
+    participant Engine as Trino (Athena)
 
-### How to Run
+    Note over S3, Engine: Estado Inicial (Saudável)
+    S3->>S3: Upload v1 (DOUBLE)
+    Meta->>Meta: Tabela Definida como DOUBLE
+    Engine->>S3: Query SELECT
+    S3-->>Engine: Retorna Dados OK
 
-Execute the `run_simulation.sh` script. This script automates the entire process:
+    Note over S3, Engine: Mudança Crítica (Quebra)
+    Meta->>Meta: ALTER TABLE para DECIMAL
+    S3->>S3: Upload v2 (DECIMAL)
+    Engine->>S3: Query SELECT
+    S3-->>Engine: ERRO: Mismatch (Arquivo v1 é DOUBLE, Tabela espera DECIMAL)
+
+    Note over S3, Engine: Rollback (Inconsistência Persistente)
+    Meta->>Meta: ROLLBACK para DOUBLE
+    Engine->>S3: Query SELECT
+    S3-->>Engine: ERRO: Mismatch (Arquivo v2 é DECIMAL, Tabela espera DOUBLE)
+```
+
+## Infraestrutura Local
+
+- **Trino v435**: Engine SQL (simulando Athena).
+- **MinIO**: Storage compatível com S3.
+- **Hive Metastore (File-based)**: Simula o AWS Glue Catalog.
+- **Python (PyArrow)**: Gera os arquivos Parquet com tipos físicos distintos.
+
+## Como Executar
+
+Certifique-se de ter Docker e Docker Compose instalados.
 
 ```bash
 ./run_simulation.sh
 ```
 
-### What the script does:
-1. **Generates Parquet Files:** Uses `pyarrow` and `pandas` to generate two sets of Parquet files: one with `DOUBLE` values (v1) and another with `DECIMAL` values (v2).
-2. **Starts Infrastructure:** Boots up MinIO and Trino using Docker Compose.
-3. **Creates the Initial State:** Sets up a Trino table defined as `DOUBLE` and uploads the v1 Parquet files. A successful query is executed.
-4. **Simulates the Breaking Change:** Alters the table schema to `DECIMAL` (representing an accidental or ill-advised migration) and uploads the v2 Parquet files.
-5. **Queries the Broken State:** Demonstrates that a query fails or returns partial/null data due to a schema mismatch between the `DOUBLE` files and the `DECIMAL` table metadata.
-6. **Performs a Rollback:** Reverts the table schema back to `DOUBLE`.
-7. **Queries the Inconsistent State:** Shows that the table is still inconsistent because the v2 `DECIMAL` files are now incompatible with the `DOUBLE` metadata.
-8. **Demonstrates the Solution:** Uses a `CREATE TABLE AS SELECT` (CTAS) operation to perform a cast and unify the data types in a new, healthy table.
+### O que o script faz:
 
-## Solutions
+1.  **Geração de Dados**: Cria arquivos Parquet reais com tipos `double` e `fixed_len_byte_array` (decimal).
+2.  **Setup de Infra**: Sobe Trino e MinIO com configurações de compatibilidade (`hive.parquet.use-column-names=true`).
+3.  **Simulação de Ciclo de Vida**:
+    - Cria tabela como `DOUBLE` e valida leitura.
+    - Altera para `DECIMAL` e mostra a falha de leitura dos arquivos antigos.
+    - Faz Rollback para `DOUBLE` e mostra a falha de leitura dos arquivos novos.
+4.  **Demonstração de Recuperação**: Usa um `CTAS` (Create Table As Select) para isolar/corrigir os dados compatíveis.
 
-If you encounter this in production, here are common ways to fix it:
+## Soluções Recomendadas (Arquitetural)
 
-1.  **CTAS (Create Table As Select) with CAST [Demonstrated]:** Create a new table and force a cast to the desired type.
-    ```sql
-    CREATE TABLE new_table AS
-    SELECT id, CAST(value AS DOUBLE) as value FROM broken_table;
-    ```
-2.  **View with TRY_CAST:** If you cannot rewrite the data immediately, create a view that uses `TRY_CAST` to handle mismatches gracefully (returning `NULL` instead of breaking the query).
-3.  **Reprocess with Spark (Glue Job):** Use a Glue ETL job with `mergeSchema` enabled to read the mixed Parquet files and rewrite them consistently.
+1.  **Formatos de Tabela Modernos**: Usar **Apache Iceberg** ou **Delta Lake**, que gerenciam a evolução de schema no nível do arquivo, evitando mismatches com o catálogo.
+2.  **Views com Cast**: Em vez de mudar o schema da tabela base, criar uma View que faz o `CAST` ou `TRY_CAST` para garantir compatibilidade retroativa.
+3.  **Sanitização via Spark**: Jobs de ETL que leem com `mergeSchema=true` para padronizar arquivos inconsistentes antes de sobrescrever a tabela principal.
 
-## Note on Prevention
-To avoid this issue, consider using modern table formats like **Apache Iceberg**, which handle schema evolution much more gracefully than plain Parquet with a Hive Metastore.
+```mermaid
+graph LR
+    A[Arquivos DOUBLE] --> D[Tabela Unificada]
+    B[Arquivos DECIMAL] --> D
+    D --> E{Solução}
+    E --> F[CTAS com CAST]
+    E --> G[View com TRY_CAST]
+    E --> H[Migration para Iceberg]
+```

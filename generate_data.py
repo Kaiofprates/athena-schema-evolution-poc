@@ -2,6 +2,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import os
+from decimal import Decimal
 
 # Create data directory
 os.makedirs('data/v1_double', exist_ok=True)
@@ -22,7 +23,7 @@ df2 = pd.DataFrame({'id': [4, 5], 'value': [pd.NA, pd.NA]}) # Empty-ish for simp
 # Manually create table with decimal
 data2 = [
     pa.array([4, 5], type=pa.int64()),
-    pa.array([40.2, 50.8], type=pa.decimal128(10, 2))
+    pa.array([Decimal("40.20"), Decimal("50.80")], type=pa.decimal128(10, 2))
 ]
 table2 = pa.Table.from_arrays(data2, schema=schema2)
 pq.write_table(table2, 'data/v2_decimal/part2.parquet')
