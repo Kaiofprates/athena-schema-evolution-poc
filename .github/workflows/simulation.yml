@@ -1,0 +1,29 @@
+name: Simulation CI
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  run-simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install pandas pyarrow
+
+      - name: Run Simulation
+        run: |
+          # No GitHub Actions, não precisamos de sudo para docker em runners ubuntu-latest
+          # Mas como o script usa sudo, vamos garantir que funcione removendo o sudo do script temporariamente
+          # ou apenas rodando o script como está (o runner ubuntu costuma permitir sudo sem senha)
+          chmod +x run_simulation.sh
+          ./run_simulation.sh
